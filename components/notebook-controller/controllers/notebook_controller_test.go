@@ -1,10 +1,12 @@
 package controllers
 
 import (
+	"os"
 	"reflect"
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -295,4 +297,162 @@ func createMockReconciler() *NotebookReconciler {
 		Log:    ctrl.Log,
 	}
 	return reconciler
+}
+
+func TestNormalizeBasePath(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "empty",
+			input:    "",
+			expected: "",
+		},
+		{
+			name:     "single segment",
+			input:    "kubeflow",
+			expected: "/kubeflow",
+		},
+		{
+			name:     "leading and trailing slashes",
+			input:    "/kubeflow/",
+			expected: "/kubeflow",
+		},
+		{
+			name:     "nested path",
+			input:    "platform/kubeflow",
+			expected: "/platform/kubeflow",
+		},
+		{
+			name:     "surrounding whitespace",
+			input:    " /platform/kubeflow/ ",
+			expected: "/platform/kubeflow",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if actual := normalizeBasePath(test.input); actual != test.expected {
+				t.Fatalf("expected %q, got %q", test.expected, actual)
+			}
+		})
+	}
+}
+
+func TestGenerateStatefulSetSetsBaseAwarePrefixEnvVar(t *testing.T) {
+	originalBasePath, hadBasePath := os.LookupEnv(NotebookBasePathEnvVar)
+	t.Cleanup(func() {
+		if hadBasePath {
+			_ = os.Setenv(NotebookBasePathEnvVar, originalBasePath)
+			return
+		}
+
+		_ = os.Unsetenv(NotebookBasePathEnvVar)
+	})
+	_ = os.Setenv(NotebookBasePathEnvVar, "/kubeflow/")
+
+	instance := &nbv1beta1.Notebook{
+		ObjectMeta: v1.ObjectMeta{
+			Name:      "test-notebook",
+			Namespace: "test-namespace",
+		},
+		Spec: nbv1beta1.NotebookSpec{
+			Template: nbv1beta1.NotebookTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name: "notebook",
+							Env: []corev1.EnvVar{
+								{
+									Name:  PrefixEnvVar,
+									Value: "stale-prefix",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	ss := generateStatefulSet(instance)
+	container := ss.Spec.Template.Spec.Containers[0]
+
+	for _, envVar := range container.Env {
+		if envVar.Name == PrefixEnvVar {
+			expected := "/kubeflow/notebook/test-namespace/test-notebook"
+			if envVar.Value != expected {
+				t.Fatalf("expected %q, got %q", expected, envVar.Value)
+			}
+			return
+		}
+	}
+
+	t.Fatalf("%s env var not found", PrefixEnvVar)
+}
+
+func TestGenerateVirtualServiceUsesBaseAwareNotebookPath(t *testing.T) {
+	originalBasePath, hadBasePath := os.LookupEnv(NotebookBasePathEnvVar)
+	t.Cleanup(func() {
+		if hadBasePath {
+			_ = os.Setenv(NotebookBasePathEnvVar, originalBasePath)
+			return
+		}
+
+		_ = os.Unsetenv(NotebookBasePathEnvVar)
+	})
+	_ = os.Setenv(NotebookBasePathEnvVar, "kubeflow")
+
+	instance := &nbv1beta1.Notebook{
+		ObjectMeta: v1.ObjectMeta{
+			Name:      "test-notebook",
+			Namespace: "test-namespace",
+		},
+	}
+
+	virtualService, err := generateVirtualService(instance)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	httpRoutes, found, err := unstructured.NestedSlice(virtualService.Object, "spec", "http")
+	if err != nil || !found || len(httpRoutes) == 0 {
+		t.Fatalf("unable to read virtual service http routes: found=%v err=%v", found, err)
+	}
+
+	httpRoute, ok := httpRoutes[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("unexpected http route type: %T", httpRoutes[0])
+	}
+
+	matches, ok := httpRoute["match"].([]interface{})
+	if !ok || len(matches) == 0 {
+		t.Fatalf("unexpected match section: %#v", httpRoute["match"])
+	}
+
+	match, ok := matches[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("unexpected match type: %T", matches[0])
+	}
+
+	uriMatch, ok := match["uri"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("unexpected uri match type: %T", match["uri"])
+	}
+
+	expected := "/kubeflow/notebook/test-namespace/test-notebook/"
+	if uriMatch["prefix"] != expected {
+		t.Fatalf("expected prefix %q, got %#v", expected, uriMatch["prefix"])
+	}
+
+	rewrite, ok := httpRoute["rewrite"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("unexpected rewrite type: %T", httpRoute["rewrite"])
+	}
+
+	if rewrite["uri"] != expected {
+		t.Fatalf("expected rewrite %q, got %#v", expected, rewrite["uri"])
+	}
 }

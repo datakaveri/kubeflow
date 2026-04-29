@@ -261,3 +261,47 @@ func TestNotebookIsIdle(t *testing.T) {
 		})
 	}
 }
+
+func TestGetNotebookAPIKernelsURLUsesBaseAwarePath(t *testing.T) {
+	testCases := []struct {
+		name          string
+		devMode       string
+		basePath      string
+		clusterDomain string
+		expectedURL   string
+	}{
+		{
+			name:          "default path in cluster",
+			devMode:       "false",
+			basePath:      "",
+			clusterDomain: "cluster.local",
+			expectedURL:   "http://notebook.user.svc.cluster.local/notebook/user/notebook/api/kernels",
+		},
+		{
+			name:          "custom base path in cluster",
+			devMode:       "false",
+			basePath:      "/kubeflow/",
+			clusterDomain: "example.local",
+			expectedURL:   "http://notebook.user.svc.example.local/kubeflow/notebook/user/notebook/api/kernels",
+		},
+		{
+			name:          "custom base path in dev mode",
+			devMode:       "true",
+			basePath:      "kubeflow",
+			clusterDomain: "cluster.local",
+			expectedURL:   "http://localhost:8001/api/v1/namespaces/user/services/notebook:http-notebook/proxy/kubeflow/notebook/user/notebook/api/kernels",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv("DEV", testCase.devMode)
+			t.Setenv("CLUSTER_DOMAIN", testCase.clusterDomain)
+			t.Setenv(NotebookBasePathEnvVar, testCase.basePath)
+
+			if actual := getNotebookAPIKernelsURL("notebook", "user"); actual != testCase.expectedURL {
+				t.Fatalf("expected %q, got %q", testCase.expectedURL, actual)
+			}
+		})
+	}
+}

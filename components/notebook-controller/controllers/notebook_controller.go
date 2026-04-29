@@ -53,6 +53,7 @@ const AnnotationRewriteURI = "notebooks.kubeflow.org/http-rewrite-uri"
 const AnnotationHeadersRequestSet = "notebooks.kubeflow.org/http-headers-request-set"
 
 const PrefixEnvVar = "NB_PREFIX"
+const NotebookBasePathEnvVar = "NOTEBOOK_BASE_PATH"
 
 // The default fsGroup of PodSecurityContext.
 // https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.11/#podsecuritycontext-v1-core
@@ -343,11 +344,11 @@ func PodCondToNotebookCond(podc corev1.PodCondition) v1beta1.NotebookCondition {
 }
 
 func setPrefixEnvVar(instance *v1beta1.Notebook, container *corev1.Container) {
-	prefix := "/notebook/" + instance.Namespace + "/" + instance.Name
+	prefix := notebookURLPath(instance.Namespace, instance.Name)
 
-	for _, envVar := range container.Env {
-		if envVar.Name == PrefixEnvVar {
-			envVar.Value = prefix
+	for i := range container.Env {
+		if container.Env[i].Name == PrefixEnvVar {
+			container.Env[i].Value = prefix
 			return
 		}
 	}
@@ -356,6 +357,27 @@ func setPrefixEnvVar(instance *v1beta1.Notebook, container *corev1.Container) {
 		Name:  PrefixEnvVar,
 		Value: prefix,
 	})
+}
+
+func normalizeBasePath(basePath string) string {
+	trimmed := strings.Trim(strings.TrimSpace(basePath), "/")
+	if trimmed == "" {
+		return ""
+	}
+
+	return "/" + trimmed
+}
+
+func notebookBasePath() string {
+	return normalizeBasePath(os.Getenv(NotebookBasePathEnvVar))
+}
+
+func notebookURLPath(namespace, name string) string {
+	return fmt.Sprintf("%s/notebook/%s/%s", notebookBasePath(), namespace, name)
+}
+
+func notebookURLPathWithTrailingSlash(namespace, name string) string {
+	return notebookURLPath(namespace, name) + "/"
 }
 
 func generateStatefulSet(instance *v1beta1.Notebook) *appsv1.StatefulSet {
@@ -472,7 +494,7 @@ func generateVirtualService(instance *v1beta1.Notebook) (*unstructured.Unstructu
 	name := instance.Name
 	namespace := instance.Namespace
 	clusterDomain := "cluster.local"
-	prefix := fmt.Sprintf("/notebook/%s/%s/", namespace, name)
+	prefix := notebookURLPathWithTrailingSlash(namespace, name)
 
 	// unpack annotations from Notebook resource
 	annotations := make(map[string]string)
@@ -480,7 +502,7 @@ func generateVirtualService(instance *v1beta1.Notebook) (*unstructured.Unstructu
 		annotations[k] = v
 	}
 
-	rewrite := fmt.Sprintf("/notebook/%s/%s/", namespace, name)
+	rewrite := notebookURLPathWithTrailingSlash(namespace, name)
 	// If AnnotationRewriteURI is present, use this value for "rewrite"
 	if _, ok := annotations[AnnotationRewriteURI]; ok && len(annotations[AnnotationRewriteURI]) > 0 {
 		rewrite = annotations[AnnotationRewriteURI]

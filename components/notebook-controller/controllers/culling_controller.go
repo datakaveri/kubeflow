@@ -205,15 +205,7 @@ func getNotebookApiKernels(nm, ns string, log logr.Logger) []KernelStatus {
 		Timeout: time.Second * 10,
 	}
 
-	domain := GetEnvDefault("CLUSTER_DOMAIN", DEFAULT_CLUSTER_DOMAIN)
-	url := fmt.Sprintf(
-		"http://%s.%s.svc.%s/notebook/%s/%s/api/kernels",
-		nm, ns, domain, ns, nm)
-	if GetEnvDefault("DEV", DEFAULT_DEV) != "false" {
-		url = fmt.Sprintf(
-			"http://localhost:8001/api/v1/namespaces/%s/services/%s:http-%s/proxy/notebook/%s/%s/api/kernels",
-			ns, nm, nm, ns, nm)
-	}
+	url := getNotebookAPIKernelsURL(nm, ns)
 
 	resp, err := client.Get(url)
 	if err != nil {
@@ -238,6 +230,20 @@ func getNotebookApiKernels(nm, ns string, log logr.Logger) []KernelStatus {
 	}
 
 	return kernels
+}
+
+func getNotebookAPIKernelsURL(nm, ns string) string {
+	domain := GetEnvDefault("CLUSTER_DOMAIN", DEFAULT_CLUSTER_DOMAIN)
+	url := fmt.Sprintf(
+		"http://%s.%s.svc.%s%s/api/kernels",
+		nm, ns, domain, notebookURLPath(ns, nm))
+	if GetEnvDefault("DEV", DEFAULT_DEV) != "false" {
+		url = fmt.Sprintf(
+			"http://localhost:8001/api/v1/namespaces/%s/services/%s:http-%s/proxy%s/api/kernels",
+			ns, nm, nm, notebookURLPath(ns, nm))
+	}
+
+	return url
 }
 
 func allKernelsAreIdle(kernels []KernelStatus, log logr.Logger) bool {
